@@ -182,8 +182,8 @@ def test_model(model, test_loader):
     plt.show()
 
     # Print classification report
-    print("Name:ARUNRAJ R")
-    print("Register Number:212224110006")
+    print("Name:Punniyakotti M")
+    print("Register Number:212224240122")
     print("Classification Report:")
     print(classification_report(all_labels, all_preds, target_names=train_dataset.classes))
 
