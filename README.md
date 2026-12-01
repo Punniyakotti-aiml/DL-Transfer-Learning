@@ -40,11 +40,13 @@ Evaluate the model with test accuracy, confusion matrix, classification report, 
 
 ## PROGRAM
 
-### Name:Punniyakotti M
+### Name: Punniyakotti M
 
 ### Register Number: 212224240122
-
 ```python
+
+import os
+import zipfile
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -53,199 +55,378 @@ import torchvision.transforms as transforms
 from torchsummary import summary
 import matplotlib.pyplot as plt
 import numpy as np
-from sklearn.metrics import accuracy_score,confusion_matrix,classification_report
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
 from torch.utils.data import DataLoader
 from torchvision import models, datasets
 import seaborn as sns
+from google.colab import files
+
+# Upload ZIP dataset
+uploaded = files.upload()
+
+zip_path = next(
+    (name for name in uploaded.keys() if name.lower().endswith('.zip')),
+    None
+)
+
+if zip_path is None:
+    raise ValueError("Please upload a ZIP dataset file.")
+
+# Extract dataset
+extract_path = "/content/chip_extracted"
+os.makedirs(extract_path, exist_ok=True)
+
+with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+    zip_ref.extractall(extract_path)
+
+print("Dataset extracted successfully!")
+
+# Automatically locate train and test folders
+dataset_path = None
+
+for root, dirs, files_list in os.walk(extract_path):
+    if "train" in dirs and "test" in dirs:
+        dataset_path = root
+        break
+
+if dataset_path is None:
+    raise FileNotFoundError("Could not find train and test folders.")
+
+print("Dataset path:", dataset_path)
+
+# Image transformations
 transform = transforms.Compose([
-    transforms.Resize((224,224)),
+    transforms.Resize((224, 224)),
     transforms.ToTensor(),
-    transforms.Normalize([0.485,0.456,0.406],[0.229,0.224,0.225])
+    transforms.Normalize(
+        [0.485, 0.456, 0.406],
+        [0.229, 0.224, 0.225]
+    )
 ])
-dataset_path = "C:\\Users\\admin\\OneDrive\\Desktop\\py torch DL\\chip_data\\dataset" 
-train_dataset = datasets.ImageFolder(root=f"{dataset_path}/train", transform=transform)
-test_dataset = datasets.ImageFolder(root=f"{dataset_path}/test", transform=transform)
+
+# Load dataset
+train_dataset = datasets.ImageFolder(
+    root=os.path.join(dataset_path, "train"),
+    transform=transform
+)
+
+test_dataset = datasets.ImageFolder(
+    root=os.path.join(dataset_path, "test"),
+    transform=transform
+)
+
+assert train_dataset.classes == test_dataset.classes, \
+    "Training and testing classes must match."
+
+print("Classes:", train_dataset.classes)
+
+# Display sample images
 def show_sample_images(dataset, num_images=5):
-    fig, axes = plt.subplots(1, num_images, figsize=(5, 5))
+    num_images = min(num_images, len(dataset))
+    fig, axes = plt.subplots(1, num_images, figsize=(12, 5))
+
+    if num_images == 1:
+        axes = [axes]
+
     for i in range(num_images):
         image, label = dataset[i]
-        image = image.permute(1, 2, 0)  # Convert tensor format (C, H, W) to (H, W, C)
+        image = image.permute(1, 2, 0).numpy()
+
+        mean = np.array([0.485, 0.456, 0.406])
+        std = np.array([0.229, 0.224, 0.225])
+
+        image = np.clip(image * std + mean, 0, 1)
+
         axes[i].imshow(image)
         axes[i].set_title(dataset.classes[label])
         axes[i].axis("off")
+
     plt.show()
-# Show sample images from the training dataset
+
 show_sample_images(train_dataset)
-print(f"Total number of training samples: {len(train_dataset)}")
-print(f"Total number of testing samples: {len(test_dataset)}")
-first_image,label =train_dataset[0]
-print(f"Shape of the first image: {first_image.shape}")
-train_loader = DataLoader(train_dataset,batch_size=32,shuffle=True)
-test_loader = DataLoader(test_dataset,batch_size=32,shuffle=False)
+
+print("Total training samples:", len(train_dataset))
+print("Total testing samples:", len(test_dataset))
+
+first_image, label = train_dataset[0]
+print("First image shape:", first_image.shape)
+
+# Create DataLoaders
+train_loader = DataLoader(
+    train_dataset,
+    batch_size=32,
+    shuffle=True
+)
+
+test_loader = DataLoader(
+    test_dataset,
+    batch_size=32,
+    shuffle=False
+)
+
 num_classes = len(train_dataset.classes)
+
 print("Number of classes:", num_classes)
+print("Class names:", train_dataset.classes)
 
-model = models.vgg19(weights=models.VGG19_Weights.IMAGENET1K_V1)
+# Load VGG19 model
+model = models.vgg19(
+    weights=models.VGG19_Weights.IMAGENET1K_V1
+)
 
-
+# Freeze pretrained layers
 for param in model.parameters():
     param.requires_grad = False
 
-model.classifier[6] = nn.Linear(model.classifier[6].in_features, num_classes)
+# Replace final classification layer
+model.classifier[6] = nn.Linear(
+    model.classifier[6].in_features,
+    num_classes
+)
+
+# Loss and optimizer
 criterion = nn.CrossEntropyLoss()
 
-optimizer = optim.Adam(model.classifier[6].parameters(), lr=0.001)
+optimizer = optim.Adam(
+    model.classifier[6].parameters(),
+    lr=0.001
+)
 
-device=torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model=model.to(device)
-from torchsummary import summary
-summary(model,input_size=(3,224,224))
+# Device configuration
+device = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
+)
 
-def train_model(model, train_loader,test_loader,num_epochs=10):
+model = model.to(device)
+
+print("Using device:", device)
+
+# Model summary
+summary(model, input_size=(3, 224, 224))
+
+# Train model
+def train_model(model, train_loader, test_loader, num_epochs=10):
+
     train_losses = []
     val_losses = []
-    model.train()
+
     for epoch in range(num_epochs):
+
+        model.train()
         running_loss = 0.0
+
         for images, labels in train_loader:
-            images, labels = images.to(device), labels.to(device)
+
+            images = images.to(device)
+            labels = labels.to(device)
+
             optimizer.zero_grad()
+
             outputs = model(images)
             loss = criterion(outputs, labels)
+
             loss.backward()
             optimizer.step()
-            running_loss += loss.item()
-        train_losses.append(running_loss / len(train_loader))
 
-        # Compute validation loss
+            running_loss += loss.item()
+
+        train_loss = running_loss / len(train_loader)
+        train_losses.append(train_loss)
+
+        # Validation
         model.eval()
         val_loss = 0.0
+
         with torch.no_grad():
             for images, labels in test_loader:
-                images, labels = images.to(device), labels.to(device)
+
+                images = images.to(device)
+                labels = labels.to(device)
+
                 outputs = model(images)
                 loss = criterion(outputs, labels)
+
                 val_loss += loss.item()
 
-         
+        val_loss = val_loss / len(test_loader)
+        val_losses.append(val_loss)
 
-        val_losses.append(val_loss / len(test_loader))
-        model.train()
+        print(
+            f"Epoch [{epoch+1}/{num_epochs}], "
+            f"Train Loss: {train_loss:.4f}, "
+            f"Validation Loss: {val_loss:.4f}"
+        )
 
-        print(f'Epoch [{epoch+1}/{num_epochs}], Train Loss: {train_losses[-1]:.4f}, Validation Loss: {val_losses[-1]:.4f}')
-
-    
-    # Plot training and validation loss
-    print("Name:ARUNRAJ R")
-    print("Register Number:212224110006")
+    # Plot loss graph
     plt.figure(figsize=(8, 6))
-    plt.plot(range(1, num_epochs + 1), train_losses, label='Train Loss', marker='o')
-    plt.plot(range(1, num_epochs + 1), val_losses, label='Validation Loss', marker='s')
-    plt.xlabel('Epochs')
-    plt.ylabel('Loss')
-    plt.title('Training and Validation Loss')
+
+    plt.plot(
+        range(1, num_epochs + 1),
+        train_losses,
+        label="Train Loss",
+        marker="o"
+    )
+
+    plt.plot(
+        range(1, num_epochs + 1),
+        val_losses,
+        label="Validation Loss",
+        marker="s"
+    )
+
+    plt.xlabel("Epochs")
+    plt.ylabel("Loss")
+    plt.title("Training and Validation Loss")
     plt.legend()
     plt.show()
-# Move model to GPU if available
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = model.to(device)
-## Step 4: Test the Model and Compute Confusion Matrix & Classification Report
+
+# Start training
+train_model(model, train_loader, test_loader, num_epochs=10)
+
+# Test model and confusion matrix
 def test_model(model, test_loader):
+
     model.eval()
-    correct = 0
-    total = 0
+
     all_preds = []
     all_labels = []
 
     with torch.no_grad():
+
         for images, labels in test_loader:
-            images, labels = images.to(device), labels.to(device)
+
+            images = images.to(device)
+            labels = labels.to(device)
+
             outputs = model(images)
             _, predicted = torch.max(outputs, 1)
-            total += labels.size(0)
-            correct += (predicted == labels).sum().item()
+
             all_preds.extend(predicted.cpu().numpy())
             all_labels.extend(labels.cpu().numpy())
 
-    accuracy = correct / total
-    print(f'Test Accuracy: {accuracy:.4f}')
+    accuracy = accuracy_score(all_labels, all_preds)
 
-    # Compute confusion matrix
+    print("Test Accuracy:", round(accuracy, 4))
+    print(f"Test Accuracy: {accuracy * 100:.2f}%")
+
+    # Confusion Matrix
     cm = confusion_matrix(all_labels, all_preds)
-    print("Name:ARUNRAJ R")
-    print("Register Number:212224110006")
+
     plt.figure(figsize=(8, 6))
-    sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=train_dataset.classes, yticklabels=train_dataset.classes)
-    plt.xlabel('Predicted')
-    plt.ylabel('Actual')
-    plt.title('Confusion Matrix')
+
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt="d",
+        cmap="Blues",
+        xticklabels=train_dataset.classes,
+        yticklabels=train_dataset.classes
+    )
+
+    plt.xlabel("Predicted")
+    plt.ylabel("Actual")
+    plt.title("Confusion Matrix")
     plt.show()
 
-    # Print classification report
-    print("Name:Punniyakotti M")
-    print("Register Number:212224240122")
+    # Classification Report
     print("Classification Report:")
-    print(classification_report(all_labels, all_preds, target_names=train_dataset.classes))
 
-train_model(model, train_loader,test_loader)
+    print(
+        classification_report(
+            all_labels,
+            all_preds,
+            target_names=train_dataset.classes,
+            zero_division=0
+        )
+    )
+
+# Evaluate model
 test_model(model, test_loader)
+
+# Predict individual images
 def predict_image(model, image_index, dataset):
+
+    if image_index < 0 or image_index >= len(dataset):
+        print("Invalid image index")
+        return
+
     model.eval()
 
     image, label = dataset[image_index]
 
     with torch.no_grad():
+
         image_tensor = image.unsqueeze(0).to(device)
         output = model(image_tensor)
 
-        # Get the class with the highest score
         predicted = torch.argmax(output, dim=1).item()
 
     class_names = dataset.classes
 
-    image_to_display = transforms.ToPILImage()(image)
+    # Denormalize image
+    image_to_display = image.permute(1, 2, 0).numpy()
+
+    mean = np.array([0.485, 0.456, 0.406])
+    std = np.array([0.229, 0.224, 0.225])
+
+    image_to_display = np.clip(
+        image_to_display * std + mean,
+        0,
+        1
+    )
 
     plt.figure(figsize=(4, 4))
     plt.imshow(image_to_display)
+
     plt.title(
-        f'Actual: {class_names[label]}\n'
-        f'Predicted: {class_names[predicted]}'
+        f"Actual: {class_names[label]}\n"
+        f"Predicted: {class_names[predicted]}"
     )
+
     plt.axis("off")
     plt.show()
 
-    print(f'Actual: {class_names[label]}, Predicted: {class_names[predicted]}')
-predict_image(model, image_index=65, dataset=test_dataset)
+    print(
+        f"Actual: {class_names[label]}, "
+        f"Predicted: {class_names[predicted]}"
+    )
 
-predict_image(model, image_index=25, dataset=test_dataset)
+# Predict sample images
+predict_image(model, 65, test_dataset)
+predict_image(model, 25, test_dataset)
+
+# Save trained model
+torch.save(model.state_dict(), "/content/vgg19_chip_model.pth")
+
+print("Model saved successfully!")
 
 ```
 
 ### OUTPUT
+<img width="487" height="932" alt="image" src="https://github.com/user-attachments/assets/e1beaa58-950b-4586-8d35-8ea9c2ca749c" />
+<img width="446" height="167" alt="image" src="https://github.com/user-attachments/assets/80a1810e-a0a7-4458-92b3-832fd5245b98" />
 
-<img width="901" height="663" alt="image" src="https://github.com/user-attachments/assets/49a75e9a-a185-4db0-8d08-5baa8dabcd90" />
 
 
 ## Training Loss, Validation Loss Vs Iteration Plot
+<img width="687" height="550" alt="image" src="https://github.com/user-attachments/assets/f57acdfb-4b7f-4f6f-a9f0-8ad0796c7492" />
 
-<img width="947" height="857" alt="image" src="https://github.com/user-attachments/assets/5b84128a-addb-40bd-9245-c43e3390bbb1" />
+
 
 
 ## Confusion Matrix
 
-<img width="878" height="830" alt="image" src="https://github.com/user-attachments/assets/c781ce06-3328-4695-859d-888bfdf3c350" />
+<img width="627" height="517" alt="image" src="https://github.com/user-attachments/assets/f06a922f-2a09-4c6f-aa71-177169550c9d" />
 
 
 ## Classification Report
 
-<img width="588" height="301" alt="image" src="https://github.com/user-attachments/assets/2dc4f8b3-b7a1-4c07-95dc-6bcb1b3215bf" />
+<img width="677" height="221" alt="image" src="https://github.com/user-attachments/assets/1ecd6187-dc3b-4539-8db1-aaea0d8952ef" />
 
 
 ### New Sample Data Prediction
+<img width="358" height="831" alt="image" src="https://github.com/user-attachments/assets/bfe8d796-999c-4728-9f7b-44f150bdccfa" />
 
-<img width="477" height="560" alt="image" src="https://github.com/user-attachments/assets/c36f577b-fd07-4549-b0f3-c691e6ce878b" />
-
-<img width="428" height="552" alt="image" src="https://github.com/user-attachments/assets/b671c2f9-147b-4ca8-b02e-be7fcfb5baad" />
 
 
 ## RESULT
